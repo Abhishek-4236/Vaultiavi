@@ -47,6 +47,7 @@ def save_video(db: Session, youtube_video_id: str, url: str, language: str,
                 claim_quote=cr.get("quote") if cr else None,
                 last_checked_at=v["checked_at"],
             )
+            db.add(res)
             for t in it.get("tags", [])[:10]:
                 tag = _get_tag(db, t)
                 if tag and tag not in res.tags:
