@@ -1,3 +1,8 @@
+from fastapi import Depends
+from sqlalchemy.orm import Session
+from app.database import get_db
+from app.models.vault import Video
+from app.services.resource_service import save_video, video_to_dict
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from app.utils.url_validator import extract_video_id
@@ -93,3 +98,37 @@ class UrlRequest(BaseModel):
 def check_url_test(req: UrlRequest):
     from app.schemas.resource import ExtractedResource
     return verify_resource(ExtractedResource(name="test", url=req.url))
+
+@router.post("/process")
+def process_video(req: TranscriptRequest, db: Session = Depends(get_db)):
+    video_id = extract_video_id(req.youtube_url)
+    if not video_id:
+        raise HTTPException(status_code=400, detail="Invalid YouTube URL.")
+
+    existing = db.query(Video).filter(Video.youtube_video_id == video_id).first()
+    if existing:
+        return {"status": "already_processed", **video_to_dict(existing, with_resources=True)}
+
+    try:
+        text = get_transcript(video_id, req.language)
+        result = extract_resources(text)
+    except TranscriptError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except ExtractionError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+    items = []
+    for res in result.resources[:10]:
+        v = verify_resource(res)
+        item = {**res.model_dump(), "verification": v.model_dump()}
+        if res.claim and res.url and v.status == "reachable":
+            evidence = collect_evidence(res.url)
+            item["evidence"] = [e.model_dump() for e in evidence]
+            item["claim_result"] = judge_claim(res.claim, evidence).model_dump()
+        items.append(item)
+
+    try:
+        video = save_video(db, video_id, req.youtube_url, req.language, text, result.summary, items)
+    except Exception:
+        raise HTTPException(status_code=500, detail="Could not save to the database.")
+    return {"status": "completed", **video_to_dict(video, with_resources=True)}
