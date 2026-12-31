@@ -9,6 +9,7 @@ import httpx
 from app.config import settings
 from app.schemas.resource import ExtractedResource
 from app.schemas.verification import VerificationResult
+from app.utils.safe_http import SafeHTTPTransport
 
 TIMEOUT = 8
 MAX_REDIRECTS = 5
@@ -40,7 +41,12 @@ def check_url(url: str) -> tuple[str, str, int | None, str]:
     """Returns (status, reason, http_code, final_url). Follows redirects safely by hand."""
     current = url
     redirects = 0
-    with httpx.Client(timeout=TIMEOUT, follow_redirects=False, headers=HEADERS) as client:
+    with httpx.Client(
+        timeout=TIMEOUT,
+        follow_redirects=False,
+        headers=HEADERS,
+        transport=SafeHTTPTransport(),
+    ) as client:
         while True:
             ok, status, reason = check_safety(current)
             if not ok:
@@ -85,7 +91,13 @@ def check_github(owner: str, repo: str) -> tuple[str, str, dict | None]:
     if settings.github_token:
         headers["Authorization"] = f"Bearer {settings.github_token}"
     try:
-        r = httpx.get(f"https://api.github.com/repos/{owner}/{repo}", headers=headers, timeout=TIMEOUT, follow_redirects=True)
+        with httpx.Client(
+            timeout=TIMEOUT,
+            follow_redirects=True,
+            headers=headers,
+            transport=SafeHTTPTransport(),
+        ) as client:
+            r = client.get(f"https://api.github.com/repos/{owner}/{repo}")
     except httpx.HTTPError:
         return "needs_checking", "GitHub API could not be reached.", None
     if r.status_code == 404:
@@ -97,6 +109,9 @@ def check_github(owner: str, repo: str) -> tuple[str, str, dict | None]:
     d = r.json()
     info = {
         "stars": d.get("stargazers_count"),
+        "forks": d.get("forks_count"),
+        "open_issues": d.get("open_issues_count"),
+        "owner": (d.get("owner") or {}).get("login"),
         "archived": d.get("archived"),
         "last_pushed": d.get("pushed_at"),
         "license": (d.get("license") or {}).get("spdx_id"),

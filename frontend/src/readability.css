@@ -1,0 +1,16 @@
+/* Keep controls and reading text comfortable at normal browser zoom. */
+.app-root .nav-link, .app-root .button, .field-label,
+.auth-form-wrap .field-label, .auth-form-wrap input { font-size: 14px; }
+.app-root .page-intro p, .resource-description, .how-step p,
+.detail-explanation p, .evidence-item p, .ask-video-copy p,
+.auth-subtitle, .auth-art-copy > p { font-size: 14px; line-height: 1.55; }
+.app-root .stat-card small, .how-step strong, .field-hint,
+.auth-switch, .auth-footnote, .auth-proof { font-size: 12px; }
+.app-root .stat-head, .app-root .resource-title,
+.app-root .collection-name h2, .app-root .section-heading h2 { font-size: 16px; }
+.app-root .eyebrow, .app-root .nav-caption { font-size: 11px; }
+.auth-form-wrap .auth-subtitle, .auth-form-wrap .auth-switch { font-size: 14px; }
+.processing-list { display: grid; gap: 8px; }
+.processing-row { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; }
+.step-good { color: var(--green); }
+.step-muted { color: var(--muted); }

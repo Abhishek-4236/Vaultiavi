@@ -11,8 +11,14 @@ from app.services.extraction_service import extract_resources, ExtractionError
 from app.services.evidence_service import collect_evidence, judge_claim
 from app.services.verification_service import check_safety, verify_resource
 from app.schemas.resource import ExtractedResource
+from app.core.security import get_current_user
+from app.models.vault import User
 
-router = APIRouter(prefix="/videos", tags=["videos"])
+router = APIRouter(
+    prefix="/videos",
+    tags=["videos"],
+    dependencies=[Depends(get_current_user)],
+)
 
 
 class TranscriptRequest(BaseModel):
@@ -100,12 +106,16 @@ def check_url_test(req: UrlRequest):
     return verify_resource(ExtractedResource(name="test", url=req.url))
 
 @router.post("/process")
-def process_video(req: TranscriptRequest, db: Session = Depends(get_db)):
+def process_video(req: TranscriptRequest, user: User = Depends(get_current_user),
+                  db: Session = Depends(get_db)):
     video_id = extract_video_id(req.youtube_url)
     if not video_id:
         raise HTTPException(status_code=400, detail="Invalid YouTube URL.")
 
-    existing = db.query(Video).filter(Video.youtube_video_id == video_id).first()
+    existing = db.query(Video).filter(
+        Video.youtube_video_id == video_id,
+        Video.user_id == user.id,
+    ).first()
     if existing:
         return {"status": "already_processed", **video_to_dict(existing, with_resources=True)}
 
@@ -128,7 +138,10 @@ def process_video(req: TranscriptRequest, db: Session = Depends(get_db)):
         items.append(item)
 
     try:
-        video = save_video(db, video_id, req.youtube_url, req.language, text, result.summary, items)
+        video = save_video(
+            db, video_id, req.youtube_url, req.language, text,
+            result.summary, items, user_id=user.id,
+        )
     except Exception:
         raise HTTPException(status_code=500, detail="Could not save to the database.")
     return {"status": "completed", **video_to_dict(video, with_resources=True)}

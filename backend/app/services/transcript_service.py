@@ -11,7 +11,7 @@ class TranscriptError(Exception):
     pass
 
 
-def get_transcript(video_id: str, language: str = "en") -> str:
+def get_transcript_segments(video_id: str, language: str = "en") -> list[dict]:
     try:
         fetched = YouTubeTranscriptApi().fetch(video_id, languages=[language])
     except TranscriptsDisabled:
@@ -23,7 +23,12 @@ def get_transcript(video_id: str, language: str = "en") -> str:
     except Exception as e:
         raise TranscriptError(f"Could not fetch transcript: {type(e).__name__}")
 
-    text = " ".join(snippet.text for snippet in fetched)
-    if not text.strip():
+    segments = [{"start": float(s.start), "text": s.text} for s in fetched if s.text.strip()]
+    if not segments:
         raise TranscriptError("Transcript is empty.")
-    return text[: settings.max_transcript_chars]
+    return segments
+
+
+def get_transcript(video_id: str, language: str = "en") -> str:
+    segments = get_transcript_segments(video_id, language)
+    return " ".join(s['text'] for s in segments)[:settings.max_transcript_chars]

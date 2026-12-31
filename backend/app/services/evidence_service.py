@@ -5,6 +5,7 @@ from urllib.parse import urlparse, urljoin
 
 import httpx
 from google import genai
+from app.services.gemini_client import create_gemini_client
 from google.genai import types
 
 from app.config import settings
@@ -12,6 +13,7 @@ from app.schemas.evidence import EvidenceItem, ClaimVerdict
 from app.services.verification_service import (
     check_safety, parse_github_repo, check_github, HEADERS, TIMEOUT,
 )
+from app.utils.safe_http import SafeHTTPTransport
 
 MAX_BYTES = 500_000
 KEYWORDS = ["free", "pric", "$", "₹", "€", "per month", "/month", "trial",
@@ -23,8 +25,13 @@ class _TextExtractor(HTMLParser):
     def __init__(self):
         super().__init__()
         self.parts, self.skip = [], 0
+        self.links = []
 
     def handle_starttag(self, tag, attrs):
+        if tag == 'a':
+            href = dict(attrs).get('href')
+            if href:
+                self.links.append(href)
         if tag in ("script", "style", "noscript"):
             self.skip += 1
 
@@ -64,10 +71,23 @@ def relevant_snippets(text: str, max_chars: int = 3000) -> str:
     return out[:max_chars]
 
 
-def fetch_text(url: str) -> str | None:
+def evidence_excerpt(text: str) -> str:
+    """Keep the introduction alongside pricing and license excerpts."""
+    snippets = relevant_snippets(text, max_chars=1800)
+    if not snippets or snippets.strip() in text[:1200]:
+        return text[:3000]
+    return (text[:1200] + "\n...\n" + snippets)[:3000]
+
+
+def fetch_text(url: str, include_links: bool = False) -> str | None:
     """Safely download a page and return its text, or None."""
     current = url
-    with httpx.Client(timeout=TIMEOUT, follow_redirects=False, headers=HEADERS) as client:
+    with httpx.Client(
+        timeout=TIMEOUT,
+        follow_redirects=False,
+        headers=HEADERS,
+        transport=SafeHTTPTransport(),
+    ) as client:
         for _ in range(4):
             ok, _status, _reason = check_safety(current)
             if not ok:
@@ -85,14 +105,30 @@ def fetch_text(url: str) -> str | None:
                         return None
                     data = b""
                     for chunk in r.iter_bytes():
+                        if len(data) + len(chunk) > MAX_BYTES:
+                            return None
                         data += chunk
-                        if len(data) > MAX_BYTES:
-                            break
                     encoding = r.encoding or "utf-8"
             except httpx.HTTPError:
                 return None
             body = data.decode(encoding, errors="replace")
-            return html_to_text(body) if "html" in ctype else body
+            if "html" not in ctype:
+                return body
+            parser = _TextExtractor()
+            parser.feed(body)
+            text = " ".join(parser.parts)
+            if include_links:
+                links = []
+                for href in parser.links:
+                    link = urljoin(current, href)
+                    parsed = urlparse(link)
+                    if parsed.scheme in ('http', 'https') and parsed.hostname and not parsed.username:
+                        if link not in links:
+                            links.append(link)
+                    if len(links) >= 40:
+                        break
+                text += "\n\nPage links:\n" + "\n".join(links)
+            return text
     return None
 
 
@@ -108,20 +144,47 @@ def collect_evidence(url: str) -> list[EvidenceItem]:
                 source_url=f"https://github.com/{owner}/{name}",
                 evidence_type="github_metadata",
                 evidence_text=(f"License: {info['license']}. Archived: {info['archived']}. "
-                               f"Stars: {info['stars']}. Description: {info['description']}"),
+                               f"Stars: {info['stars']}. Forks: {info.get('forks')}. "
+                               f"Owner: {info.get('owner')}. Last push: {info.get('last_pushed')}. "
+                               f"Open issues: {info.get('open_issues')}. Description: {info['description']}"),
             ))
         headers = {"Accept": "application/vnd.github.raw+json", **HEADERS}
         if settings.github_token:
             headers["Authorization"] = f"Bearer {settings.github_token}"
         try:
-            r = httpx.get(f"https://api.github.com/repos/{owner}/{name}/readme",
-                          headers=headers, timeout=TIMEOUT,follow_redirects=True)
+            with httpx.Client(
+                timeout=TIMEOUT,
+                follow_redirects=True,
+                headers=headers,
+                transport=SafeHTTPTransport(),
+            ) as client:
+                r = client.get(
+                    f"https://api.github.com/repos/{owner}/{name}/readme"
+                )
             if r.status_code == 200:
                 txt = r.text[:MAX_BYTES]
                 items.append(EvidenceItem(
                     source_url=url, evidence_type="github_readme",
-                    evidence_text=relevant_snippets(txt) or txt[:1000],
+                    evidence_text=evidence_excerpt(txt),
                 ))
+            with httpx.Client(timeout=TIMEOUT, transport=SafeHTTPTransport(),
+                              headers={**headers, 'Accept': 'application/vnd.github+json'}) as client:
+                release = client.get(f'https://api.github.com/repos/{owner}/{name}/releases/latest')
+                contributors = client.get(
+                    f'https://api.github.com/repos/{owner}/{name}/contributors', params={'per_page': 1}
+                )
+            details = []
+            if release.status_code == 200:
+                data = release.json()
+                details.append(f"Latest release: {data.get('tag_name')}, published {data.get('published_at')}.")
+            if contributors.status_code == 200:
+                last = contributors.links.get('last', {}).get('url', '')
+                from urllib.parse import parse_qs
+                count = parse_qs(urlparse(last).query).get('page', [None])[0]
+                details.append(f"Contributors: {count or len(contributors.json())}.")
+            if details:
+                items.append(EvidenceItem(source_url=url, evidence_type='github_metadata',
+                                          evidence_text=' '.join(details)))
         except httpx.HTTPError:
             pass
         return items
@@ -136,7 +199,7 @@ def collect_evidence(url: str) -> list[EvidenceItem]:
         if text:
             items.append(EvidenceItem(
                 source_url=u, evidence_type=kind,
-                evidence_text=relevant_snippets(text) or text[:1000],
+                evidence_text=evidence_excerpt(text),
             ))
     return items
 
@@ -153,11 +216,39 @@ Rules:
 - refuted: the evidence clearly contradicts the claim (for example a paid price when the claim says free).
 - needs_review: the evidence is missing, unclear or mixed.
 - A free tier together with paid plans is needs_review. Say "freemium" in the explanation.
+- For opportunities, check the organization, application domain, deadline, eligibility,
+  and payment requests when explicitly stated. Missing details remain unknown.
+- Stars and popularity do not establish authenticity or quality.
 """
 
 
 def _norm(s: str) -> str:
     return " ".join(s.lower().split())
+
+
+def has_official_quote(quote: str, evidence: list, resource_url: str | None) -> bool:
+    """Require the quote in one source belonging to the referenced resource."""
+    if not quote.strip() or not resource_url:
+        return False
+    try:
+        target = urlparse(resource_url)
+        host = (target.hostname or '').lower().removeprefix('www.')
+        if target.scheme not in ('http', 'https') or not host:
+            return False
+        for item in evidence:
+            data = item if isinstance(item, dict) else item.model_dump()
+            source = urlparse(data.get('source_url') or '')
+            if data.get('evidence_type') not in ('page', 'pricing_page', 'github_readme'):
+                continue
+            if (source.hostname or '').lower().removeprefix('www.') != host:
+                continue
+            if host == 'github.com' and source.path.strip('/').split('/')[:2] != target.path.strip('/').split('/')[:2]:
+                continue
+            if _norm(quote) in _norm(data.get('evidence_text') or ''):
+                return True
+    except (ValueError, AttributeError, TypeError):
+        return False
+    return False
 
 
 def judge_claim(claim: str, evidence: list[EvidenceItem]) -> ClaimVerdict:
@@ -175,7 +266,7 @@ def judge_claim(claim: str, evidence: list[EvidenceItem]) -> ClaimVerdict:
     prompt = f"{JUDGE_PROMPT}\nCLAIM: {claim}\n\nEVIDENCE:\n{blob}"
 
     try:
-        client = genai.Client(api_key=settings.gemini_api_key)
+        client = create_gemini_client()
         response = client.models.generate_content(
             model=settings.gemini_model,
             contents=prompt,
