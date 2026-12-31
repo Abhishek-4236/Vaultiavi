@@ -26,7 +26,9 @@ def test_conclusion_cleanup_removes_sentence_and_phrase_loops():
 def test_conclusion_cleanup_preserves_normal_text_and_caps_length():
     normal = 'The video explains how to apply. Eligibility still needs confirmation.'
     assert clean_conclusion(normal) == normal
-    assert len(clean_conclusion('word ' * 500)) <= 600
+    cleaned = clean_conclusion('word ' * 500)
+    assert len(cleaned.split()) <= 35
+    assert cleaned.endswith('…')
 
 
 def test_web_identity_removes_tracking():

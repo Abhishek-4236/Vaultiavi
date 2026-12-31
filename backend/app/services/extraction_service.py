@@ -26,7 +26,7 @@ Return ONLY JSON in exactly this shape:
   "advantages": ["supported advantage"],
   "limitations": ["supported limitation"],
   "risks": ["risk described or evidenced in the source"],
-  "conclusion": "one concise, source-grounded conclusion in 1-2 sentences (maximum 60 words)",
+  "conclusion": "one short, source-grounded takeaway in 1-2 sentences (maximum 35 words)",
   "key_points": ["short key point"],
   "topics": ["topic"],
   "technologies": ["technology"],
@@ -84,7 +84,7 @@ Rules:
 - Also return title, purpose, steps, advantages, limitations, risks and conclusion.
   Use empty lists for sections not supported by the supplied material.
   Include steps only for procedural material and avoid invented details.
-- The conclusion must be at most 60 words and 1-2 sentences. Do not repeat any
+- The conclusion must be at most 35 words and 1-2 sentences. Do not repeat any
   sentence or phrase. State what the source supports and what remains unverified;
   never present a speaker's promotion or claim as independently confirmed.
 

@@ -43,8 +43,9 @@ def clean_conclusion(value: object) -> str:
             break
     if cutoff is not None:
         text = " ".join(words[:cutoff]).rstrip(" ,;:-")
-    if len(text) > 600:
-        text = text[:597].rsplit(" ", 1)[0].rstrip(" ,;:-") + "…"
+    words = text.split()
+    if len(words) > 35:
+        text = " ".join(words[:34]).rstrip(" ,;:-") + "…"
     return text
 
 
